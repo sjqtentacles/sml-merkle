@@ -1,5 +1,7 @@
 # sml-merkle
 
+[![CI](https://github.com/sjqtentacles/sml-merkle/actions/workflows/ci.yml/badge.svg)](https://github.com/sjqtentacles/sml-merkle/actions/workflows/ci.yml)
+
 RFC-6962-style Merkle trees in pure Standard ML: construction, root computation,
 inclusion (audit) proofs, multiproofs, and consistency proofs.
 
