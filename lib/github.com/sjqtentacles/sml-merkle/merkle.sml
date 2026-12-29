@@ -1,8 +1,10 @@
 structure MerkleTree :> MERKLE =
 struct
   datatype tree = Leaf of string | Node of tree * tree * string
+                | EmptyTree of string
 
-  fun root (Leaf h) = h
+  fun root (EmptyTree h) = h
+    | root (Leaf h) = h
     | root (Node (_, _, h)) = h
 
   local
@@ -28,7 +30,8 @@ struct
   (* Largest power of two STRICTLY less than n (n >= 2). This is the RFC-6962
      split point k. *)
   fun splitPoint n =
-    let fun go k = if k * 2 < n then go (k * 2) else k
+    (* k < n - k is 2k < n without the overflow *)
+    let fun go k = if k < n - k then go (k * 2) else k
     in go 1 end
 
   (* Build a balanced-on-the-left RFC-6962 tree from a non-empty list of
@@ -51,23 +54,22 @@ struct
       go hs
     end
 
-  fun build hashFn items =
-    let
-      val safeItems = if List.null items then [""] else items
-      val leafHashes = List.map (hashLeaf hashFn) safeItems
-    in
-      buildFromLeafHashes hashFn leafHashes
-    end
+  fun build hashFn [] = EmptyTree (hashFn "")
+    | build hashFn items =
+        buildFromLeafHashes hashFn (List.map (hashLeaf hashFn) items)
 
-  fun size (Leaf _) = 1
+  fun size (EmptyTree _) = 0
+    | size (Leaf _) = 1
     | size (Node (l, r, _)) = size l + size r
 
-  fun depth (Leaf _) = 0
+  fun depth (EmptyTree _) = 0
+    | depth (Leaf _) = 0
     | depth (Node (l, r, _)) =
         let val dl = depth l val dr = depth r
         in 1 + (if dl > dr then dl else dr) end
 
-  fun leaves (Leaf h) = [h]
+  fun leaves (EmptyTree _) = []
+    | leaves (Leaf h) = [h]
     | leaves (Node (l, r, _)) = leaves l @ leaves r
 
   fun getLeaf t i =
@@ -76,21 +78,21 @@ struct
        else SOME (List.nth (ls, i))
     end
 
-  (* Audit path for leaf [idx], bottom-up. Walks the actual (unbalanced) tree
-     using the size of the left subtree to decide direction. *)
+  (* Audit path for leaf [idx], bottom-up (RFC-6962 order). Walks the
+     actual (unbalanced) tree using the size of the left subtree to decide direction. *)
   fun proof tr idx =
     let
       val n = size tr
       val () = if idx < 0 orelse idx >= n then raise Subscript else ()
-      fun go (Leaf _) _ acc = acc
-        | go (Node (l, r, _)) i acc =
+      fun go (Node (l, r, _)) i acc =
             let val ln = size l
             in
-              (* append so the path is TOP-DOWN: head is the root-level sibling *)
+              (* the last sibling consed, the leaf's own, ends up at the head *)
               if i < ln
-              then go l i (acc @ [root r])
-              else go r (i - ln) (acc @ [root l])
+              then go l i (root r :: acc)
+              else go r (i - ln) (root l :: acc)
             end
+        | go _ _ acc = acc
     in
       go tr idx []
     end
@@ -106,7 +108,8 @@ struct
         else 1 + auditLength (idx - k) (treeSize - k)
       end
 
-  (* Recompute the root from a leaf hash and audit path. Direction at each level
+  (* Recompute the root from a leaf hash and a TOP-DOWN list of siblings (an
+     audit path reversed). Direction at each level
      is determined by the index structure (the same split rule), NOT by parity,
      so it works for unbalanced trees. *)
   fun rootFromAudit hashFn leafHash siblings idx treeSize =
@@ -126,7 +129,7 @@ struct
   fun verify hashFn leafHash siblings idx treeSize rootHash =
     if idx < 0 orelse idx >= treeSize then false
     else if List.length siblings <> auditLength idx treeSize then false
-    else rootFromAudit hashFn leafHash siblings idx treeSize = rootHash
+    else rootFromAudit hashFn leafHash (List.rev siblings) idx treeSize = rootHash
 
   fun append hashFn item tr =
     let val ls = leaves tr
@@ -158,7 +161,8 @@ struct
       [] => [(size tr, lo, root tr)]   (* no targets here: prover supplies root *)
     | _ =>
         (case tr of
-           Leaf _ => []                (* a targeted leaf: verifier has it *)
+           EmptyTree _ => []           (* unreachable: no index is in range *)
+         | Leaf _ => []                (* a targeted leaf: verifier has it *)
          | Node (l, r, _) =>
              let
                val ln = size l
@@ -188,46 +192,52 @@ struct
       List.foldr ins [] xs
     end
 
-  (* Verify a multiproof: rebuild the root using the targeted leaf hashes
-     (recomputed from the verifier's known leaves) plus the supplied sibling
-     roots. The verifier passes the targets as (index, _, leafHash) too; to keep
-     the signature simple we accept the proof list AND derive targets from the
-     tree's actual leaves recomputation is not possible, so verifyMulti takes
-     the same tree shape implicitly via [size] and the proof addresses. We
-     instead recompute by walking the canonical layout, consuming either a
-     proof entry (subtree with no targets) or descending. *)
-  fun verifyMulti hashFn tr indices proof expectedRoot =
+  (* Verify a multiproof without the tree: walk the canonical layout, taking a
+     target's hash from [leaves] and the root of a subtree without targets from
+     [proof]. Every address looked up is distinct, so counting the lookups is
+     enough to notice repeated or unused proof entries. *)
+  fun verifyMultiLeaves hashFn {treeSize, leaves, proof, root} =
     let
-      val n = size tr
-      val targetLeaves = leaves tr  (* verifier-side known leaf hashes *)
-      val sorted = ListMergeSortLike indices
-
-      (* Find a proof entry for a given (subtreeSize, lo). *)
       fun lookup (sz, lo) =
         List.find (fn (s, l, _) => s = sz andalso l = lo) proof
 
+      (* SOME (subtree hash, proof entries used) *)
       fun rebuild subSize lo targets =
         case targets of
-          [] =>
-            (case lookup (subSize, lo) of
-               SOME (_, _, h) => SOME h
-             | NONE => NONE)
-        | _ =>
+          [] => Option.map (fn (_, _, h) => (h, 1)) (lookup (subSize, lo))
+        | (_, leafHash) :: rest =>
             if subSize = 1
-            then SOME (List.nth (targetLeaves, lo))  (* targeted leaf *)
+            then (if List.null rest then SOME (leafHash, 0) else NONE)
             else
               let
                 val k = splitPoint subSize
-                val (lt, rt) = List.partition (fn i => i < lo + k) targets
+                val (lt, rt) = List.partition (fn (i, _) => i < lo + k) targets
               in
                 case (rebuild k lo lt, rebuild (subSize - k) (lo + k) rt) of
-                  (SOME lh, SOME rh) => SOME (hashNode hashFn (lh, rh))
+                  (SOME (lh, a), SOME (rh, b)) =>
+                    SOME (hashNode hashFn (lh, rh), a + b)
                 | _ => NONE
               end
     in
-      case rebuild n 0 sorted of
-        SOME h => h = expectedRoot
-      | NONE => false
+      treeSize > 0
+      andalso List.all (fn (i, _) => i >= 0 andalso i < treeSize) leaves
+      andalso (case rebuild treeSize 0 leaves of
+                 SOME (h, used) => used = List.length proof andalso h = root
+               | NONE => false)
+    end
+
+  (* The same check with the target leaf hashes read from a trusted tree. *)
+  fun verifyMulti hashFn tr indices proof expectedRoot =
+    let
+      val known = Vector.fromList (leaves tr)
+      val n = Vector.length known
+      val sorted = ListMergeSortLike indices
+    in
+      List.all (fn i => i >= 0 andalso i < n) sorted
+      andalso verifyMultiLeaves hashFn
+                { treeSize = n
+                , leaves = List.map (fn i => (i, Vector.sub (known, i))) sorted
+                , proof = proof, root = expectedRoot }
     end
 
   (* --------------------------------------------------------------------- *)
@@ -251,7 +261,8 @@ struct
       if m = n then (if b then [] else [root tr])
       else
         case tr of
-          Leaf _ => []
+          EmptyTree _ => []
+        | Leaf _ => []
         | Node (l, r, _) =>
             let val k = size l
             in

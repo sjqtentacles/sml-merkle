@@ -1,6 +1,8 @@
 signature MERKLE =
 sig
+  (* [EmptyTree h] is the tree with no leaves; h = hashFn "". *)
   datatype tree = Leaf of string | Node of tree * tree * string
+                | EmptyTree of string
 
   (* RFC-6962 domain separation. The supplied [hashFn] is applied to a
      domain-prefixed byte string:
@@ -19,8 +21,8 @@ sig
   val hashLeaf : (string -> string) -> string -> string         (* hashFn ("\000" ^ d) *)
   val hashNode : (string -> string) -> string * string -> string (* hashFn ("\001"^l^r) *)
 
-  (* build a tree from a list of items; an empty list yields a single empty
-     leaf (RFC-6962's empty-tree convention is out of scope here). *)
+  (* build a tree from a list of items; an empty list yields the RFC-6962 empty
+     tree: size 0, root hash hashFn "". *)
   val build  : (string -> string) -> string list -> tree
 
   (* extract the root hash *)
@@ -37,10 +39,12 @@ sig
   val getLeaf : tree -> int -> string option (* leaf hash at index *)
 
   (* return the audit (sibling) path for the leaf at index i (0-based), bottom
-     up. Raises Subscript if i is out of range. *)
+     up: the leaf's own sibling first, the root's child last, as in RFC-6962
+     section 2.1.1. Raises Subscript if i is out of range. *)
   val proof  : tree -> int -> string list
 
-  (* verify an audit path: verify hashFn leafHash proof index treeSize rootHash.
+  (* verify an audit path (in the order [proof] gives):
+     verify hashFn leafHash proof index treeSize rootHash.
      Hardened: rejects a negative/out-of-range index and a proof whose length
      does not match the expected audit-path length for that index/treeSize. *)
   val verify : (string -> string) -> string -> string list -> int -> int -> string -> bool
@@ -52,10 +56,24 @@ sig
 
   (* multiproofs: an audit path covering a SET of leaf indices at once. Returns
      the deduplicated sibling hashes needed, paired with their tree addresses
-     so a verifier can recompute the root. *)
+     so a verifier can recompute the root.
+
+     [verifyMultiLeaves] is the verifier for a party that does not hold the
+     tree: [leaves] pairs each claimed leaf index with its leaf hash. It returns
+     false for treeSize <= 0, an out-of-range or repeated index, and a proof
+     with a missing, repeated or unused entry.
+
+     [verifyMulti] reads the target leaf hashes from the given tree, so it only
+     checks a proof against a tree the caller already trusts. *)
   val multiProof  : tree -> int list -> (int * int * string) list
   val verifyMulti : (string -> string) -> tree -> int list
                     -> (int * int * string) list -> string -> bool
+  val verifyMultiLeaves : (string -> string)
+                          -> { treeSize : int
+                             , leaves   : (int * string) list
+                             , proof    : (int * int * string) list
+                             , root     : string }
+                          -> bool
 
   (* consistency proof between an old tree of [m] leaves and a new tree, proving
      the new tree is an append-only extension of the old one. *)
