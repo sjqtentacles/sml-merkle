@@ -1,8 +1,6 @@
 signature MERKLE =
 sig
-  (* [EmptyTree h] is the tree with no leaves; h = hashFn "". *)
   datatype tree = Leaf of string | Node of tree * tree * string
-                | EmptyTree of string
 
   (* RFC-6962 domain separation. The supplied [hashFn] is applied to a
      domain-prefixed byte string:
@@ -21,8 +19,9 @@ sig
   val hashLeaf : (string -> string) -> string -> string         (* hashFn ("\000" ^ d) *)
   val hashNode : (string -> string) -> string * string -> string (* hashFn ("\001"^l^r) *)
 
-  (* build a tree from a list of items; an empty list yields the RFC-6962 empty
-     tree: size 0, root hash hashFn "". *)
+  (* build a tree from a list of items; an empty list yields a single empty
+     leaf, so it equals build hashFn [""] (RFC-6962's empty-tree convention,
+     root hashFn "", is out of scope here). *)
   val build  : (string -> string) -> string list -> tree
 
   (* extract the root hash *)
@@ -38,9 +37,11 @@ sig
   val leaves  : tree -> string list         (* leaf hashes, left to right *)
   val getLeaf : tree -> int -> string option (* leaf hash at index *)
 
-  (* return the audit (sibling) path for the leaf at index i (0-based), bottom
-     up: the leaf's own sibling first, the root's child last, as in RFC-6962
-     section 2.1.1. Raises Subscript if i is out of range. *)
+  (* return the audit (sibling) path for the leaf at index i (0-based), top
+     down: the root's child first, the leaf's own sibling last. RFC-6962
+     section 2.1.1 lists the same hashes in the opposite order, so apply
+     List.rev to exchange paths with an RFC-6962 implementation.
+     Raises Subscript if i is out of range. *)
   val proof  : tree -> int -> string list
 
   (* verify an audit path (in the order [proof] gives):

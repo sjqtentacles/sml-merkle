@@ -1,10 +1,8 @@
 structure MerkleTree :> MERKLE =
 struct
   datatype tree = Leaf of string | Node of tree * tree * string
-                | EmptyTree of string
 
-  fun root (EmptyTree h) = h
-    | root (Leaf h) = h
+  fun root (Leaf h) = h
     | root (Node (_, _, h)) = h
 
   local
@@ -54,22 +52,23 @@ struct
       go hs
     end
 
-  fun build hashFn [] = EmptyTree (hashFn "")
-    | build hashFn items =
-        buildFromLeafHashes hashFn (List.map (hashLeaf hashFn) items)
+  fun build hashFn items =
+    let
+      val safeItems = if List.null items then [""] else items
+      val leafHashes = List.map (hashLeaf hashFn) safeItems
+    in
+      buildFromLeafHashes hashFn leafHashes
+    end
 
-  fun size (EmptyTree _) = 0
-    | size (Leaf _) = 1
+  fun size (Leaf _) = 1
     | size (Node (l, r, _)) = size l + size r
 
-  fun depth (EmptyTree _) = 0
-    | depth (Leaf _) = 0
+  fun depth (Leaf _) = 0
     | depth (Node (l, r, _)) =
         let val dl = depth l val dr = depth r
         in 1 + (if dl > dr then dl else dr) end
 
-  fun leaves (EmptyTree _) = []
-    | leaves (Leaf h) = [h]
+  fun leaves (Leaf h) = [h]
     | leaves (Node (l, r, _)) = leaves l @ leaves r
 
   fun getLeaf t i =
@@ -78,21 +77,21 @@ struct
        else SOME (List.nth (ls, i))
     end
 
-  (* Audit path for leaf [idx], bottom-up (RFC-6962 order). Walks the
-     actual (unbalanced) tree using the size of the left subtree to decide direction. *)
+  (* Audit path for leaf [idx], top-down. Walks the actual (unbalanced) tree
+     using the size of the left subtree to decide direction. *)
   fun proof tr idx =
     let
       val n = size tr
       val () = if idx < 0 orelse idx >= n then raise Subscript else ()
-      fun go (Node (l, r, _)) i acc =
+      fun go (Leaf _) _ acc = acc
+        | go (Node (l, r, _)) i acc =
             let val ln = size l
             in
-              (* the last sibling consed, the leaf's own, ends up at the head *)
+              (* append so the path is TOP-DOWN: head is the root-level sibling *)
               if i < ln
-              then go l i (root r :: acc)
-              else go r (i - ln) (root l :: acc)
+              then go l i (acc @ [root r])
+              else go r (i - ln) (acc @ [root l])
             end
-        | go _ _ acc = acc
     in
       go tr idx []
     end
@@ -108,8 +107,7 @@ struct
         else 1 + auditLength (idx - k) (treeSize - k)
       end
 
-  (* Recompute the root from a leaf hash and a TOP-DOWN list of siblings (an
-     audit path reversed). Direction at each level
+  (* Recompute the root from a leaf hash and audit path. Direction at each level
      is determined by the index structure (the same split rule), NOT by parity,
      so it works for unbalanced trees. *)
   fun rootFromAudit hashFn leafHash siblings idx treeSize =
@@ -129,7 +127,7 @@ struct
   fun verify hashFn leafHash siblings idx treeSize rootHash =
     if idx < 0 orelse idx >= treeSize then false
     else if List.length siblings <> auditLength idx treeSize then false
-    else rootFromAudit hashFn leafHash (List.rev siblings) idx treeSize = rootHash
+    else rootFromAudit hashFn leafHash siblings idx treeSize = rootHash
 
   fun append hashFn item tr =
     let val ls = leaves tr
@@ -161,8 +159,7 @@ struct
       [] => [(size tr, lo, root tr)]   (* no targets here: prover supplies root *)
     | _ =>
         (case tr of
-           EmptyTree _ => []           (* unreachable: no index is in range *)
-         | Leaf _ => []                (* a targeted leaf: verifier has it *)
+           Leaf _ => []                (* a targeted leaf: verifier has it *)
          | Node (l, r, _) =>
              let
                val ln = size l
@@ -261,8 +258,7 @@ struct
       if m = n then (if b then [] else [root tr])
       else
         case tr of
-          EmptyTree _ => []
-        | Leaf _ => []
+          Leaf _ => []
         | Node (l, r, _) =>
             let val k = size l
             in

@@ -20,13 +20,6 @@ versions:
 If you depended on the old un-prefixed, power-of-two-padded hashes, your stored
 roots and proofs are no longer valid and must be recomputed.
 
-## Breaking changes (empty tree, audit path order)
-
-- `build h []` is now the RFC-6962 empty tree (`EmptyTree`, size 0, root
-  `h ""`) instead of a tree with one empty leaf.
-- `proof` returns, and `verify` expects, the audit path leaf-level sibling
-  first. Reverse any stored path made by an earlier version.
-
 ## Installation
 
 ```
@@ -77,9 +70,10 @@ val okc = MerkleTree.verifyConsistency sha256
 
 - **Domain separation** (`hashLeaf`/`hashNode`) prevents second-preimage
   attacks where a leaf could be mistaken for an internal node.
-- **Audit proofs** (`proof`/`verify`) return the sibling hashes bottom-up (the
-  leaf's own sibling first, as in RFC-6962 §2.1.1); the verifier recomputes
-  the root using the same split rule, so they work for unbalanced
+- **Audit proofs** (`proof`/`verify`) return the sibling hashes top-down (the
+  leaf's own sibling last; RFC-6962 §2.1.1 has the opposite order, so apply
+  `List.rev` to exchange paths with an RFC-6962 implementation); the verifier
+  recomputes the root using the same split rule, so they work for unbalanced
   (non-power-of-two) trees. `verify` is hardened to reject negative
   or out-of-range indices and proofs whose length does not match the expected
   audit-path length.
@@ -141,7 +135,7 @@ make all-tests  # both
 make example    # build + run the demo
 ```
 
-82 deterministic checks cover domain separation, non-power-of-two construction,
+74 deterministic checks cover domain separation, non-power-of-two construction,
 accessors, audit proofs/verify hardening, append/updateLeaf, multiproofs, and
 consistency proofs across many `(m, n)` size pairs.
 
