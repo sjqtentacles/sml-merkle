@@ -72,6 +72,42 @@ struct
       val () = Harness.check "verify all 7 leaves"
         (List.all (fn i => verifyLeaf t7 i (List.nth (labels7, i))) [0,1,2,3,4,5,6])
 
+      (* RFC-6962 section 2.1.3 gives these paths leaf-level sibling first;
+         this library returns and expects them the other way round *)
+      val () = Harness.section "audit path order (RFC-6962 section 2.1.3, reversed)"
+      val (i7, j7) = (nh (lh "e", lh "f"), lh "g")
+      val (g7, h7) = (nh (lh "a", lh "b"), nh (lh "c", lh "d"))
+      val (k7, l7) = (nh (g7, h7), nh (i7, j7))
+      fun rfcPath i = List.rev (MerkleTree.proof t7 i)
+      val () = Harness.checkStringList "path of d0" ([lh "b", h7, l7], rfcPath 0)
+      val () = Harness.checkStringList "path of d3" ([lh "c", g7, l7], rfcPath 3)
+      val () = Harness.checkStringList "path of d4" ([lh "f", j7, k7], rfcPath 4)
+      val () = Harness.checkStringList "path of d6" ([i7, k7], rfcPath 6)
+      val () = Harness.check "verify takes the root's child first"
+        (MerkleTree.verify hashFn (lh "a") [l7, h7, lh "b"] 0 7 (MerkleTree.root t7))
+      val () = Harness.check "verify rejects the RFC order"
+        (not (MerkleTree.verify hashFn (lh "a") [lh "b", h7, l7] 0 7 (MerkleTree.root t7)))
+
+      (* ----------------------------------------------------------------- *)
+      val () = Harness.section "empty list"
+      val t0 = MerkleTree.build hashFn []
+      val () = Harness.checkString "one empty leaf" (lh "", MerkleTree.root t0)
+      val () = Harness.checkInt "size 1" (1, MerkleTree.size t0)
+
+      (* ----------------------------------------------------------------- *)
+      val () = Harness.section "very large claimed tree sizes"
+      val () = List.app
+        (fn n =>
+           ( Harness.check ("verify false, size " ^ Int.toString n)
+               ((not (MerkleTree.verify hashFn (lh "a") [] 0 n "r")) handle _ => false)
+           ; Harness.check ("verifyConsistency false, size " ^ Int.toString n)
+               ((not (MerkleTree.verifyConsistency hashFn 1 "o" n "r" [])) handle _ => false)))
+        [1073741824, 1073741825, 2147483647]
+      (* 2^30 + 1 leaves split 2^30 | 1, so the last leaf has a one-hash path *)
+      val () = Harness.check "last leaf of 2^30 + 1 verifies"
+        (MerkleTree.verify hashFn (lh "z") ["L"] 1073741824 1073741825 (nh ("L", lh "z"))
+         handle _ => false)
+
       (* ----------------------------------------------------------------- *)
       val () = Harness.section "verify hardening"
       val () = Harness.check "wrong leaf value rejected"
@@ -110,6 +146,37 @@ struct
         (MerkleTree.verifyMulti hashFn t5 [1,4] (MerkleTree.multiProof t5 [1,4]) (MerkleTree.root t5))
       val () = Harness.check "multiproof wrong root rejected"
         (not (MerkleTree.verifyMulti hashFn t4 [0,2] (MerkleTree.multiProof t4 [0,2]) "bogus"))
+      val () = Harness.check "multiproof out-of-range index rejected"
+        (not (MerkleTree.verifyMulti hashFn t4 [9] (MerkleTree.multiProof t4 [3]) (MerkleTree.root t4))
+         andalso not (MerkleTree.verifyMulti hashFn t4 [~1] (MerkleTree.multiProof t4 [0]) (MerkleTree.root t4)))
+      val () = Harness.check "multiproof unused entry rejected"
+        (not (MerkleTree.verifyMulti hashFn t4 [3] (MerkleTree.multiProof t4 [3] @ [(9, 9, "x")]) (MerkleTree.root t4)))
+      val mp3 = MerkleTree.multiProof t4 [3]
+      val () = Harness.check "multiproof repeated entry rejected"
+        (not (MerkleTree.verifyMulti hashFn t4 [3] (mp3 @ [hd mp3]) (MerkleTree.root t4)))
+
+      val () = Harness.section "multiproofs without the tree"
+      fun multi n ls prf r =
+        MerkleTree.verifyMultiLeaves hashFn
+          { treeSize = n, leaves = ls, proof = prf, root = r }
+      val r5 = MerkleTree.root t5
+      val mp14 = MerkleTree.multiProof t5 [1,4]
+      val () = Harness.check "claimed leaves verify" (multi 5 [(1, lh "b"), (4, lh "e")] mp14 r5)
+      val () = Harness.check "in any order" (multi 5 [(4, lh "e"), (1, lh "b")] (rev mp14) r5)
+      val () = Harness.check "every leaf, empty proof"
+        (multi 2 [(0, lh "a"), (1, lh "b")] [] (MerkleTree.root t2))
+      val () = Harness.check "wrong leaf rejected" (not (multi 5 [(1, lh "x"), (4, lh "e")] mp14 r5))
+      val () = Harness.check "swapped leaves rejected" (not (multi 5 [(1, lh "e"), (4, lh "b")] mp14 r5))
+      val () = Harness.check "missing leaf rejected" (not (multi 5 [(1, lh "b")] mp14 r5))
+      val () = Harness.check "out-of-range index rejected" (not (multi 5 [(1, lh "b"), (5, lh "e")] mp14 r5))
+      val () = Harness.check "repeated index rejected"
+        (not (multi 5 [(1, lh "b"), (1, lh "b"), (4, lh "e")] mp14 r5))
+      val () = Harness.check "missing proof entry rejected"
+        (not (multi 5 [(1, lh "b"), (4, lh "e")] (tl mp14) r5))
+      val () = Harness.check "entry overlapping a target rejected"
+        (not (multi 5 [(1, lh "b"), (4, lh "e")] (mp14 @ [(1, 4, lh "e")]) r5))
+      val () = Harness.check "wrong tree size rejected" (not (multi 6 [(1, lh "b"), (4, lh "e")] mp14 r5))
+      val () = Harness.check "tree size 0 rejected" (not (multi 0 [] [(0, 0, "r")] "r"))
 
       (* ----------------------------------------------------------------- *)
       val () = Harness.section "consistency proofs"

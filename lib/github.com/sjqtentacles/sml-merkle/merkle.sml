@@ -28,7 +28,8 @@ struct
   (* Largest power of two STRICTLY less than n (n >= 2). This is the RFC-6962
      split point k. *)
   fun splitPoint n =
-    let fun go k = if k * 2 < n then go (k * 2) else k
+    (* k < n - k is 2k < n without the overflow *)
+    let fun go k = if k < n - k then go (k * 2) else k
     in go 1 end
 
   (* Build a balanced-on-the-left RFC-6962 tree from a non-empty list of
@@ -76,7 +77,7 @@ struct
        else SOME (List.nth (ls, i))
     end
 
-  (* Audit path for leaf [idx], bottom-up. Walks the actual (unbalanced) tree
+  (* Audit path for leaf [idx], top-down. Walks the actual (unbalanced) tree
      using the size of the left subtree to decide direction. *)
   fun proof tr idx =
     let
@@ -188,46 +189,52 @@ struct
       List.foldr ins [] xs
     end
 
-  (* Verify a multiproof: rebuild the root using the targeted leaf hashes
-     (recomputed from the verifier's known leaves) plus the supplied sibling
-     roots. The verifier passes the targets as (index, _, leafHash) too; to keep
-     the signature simple we accept the proof list AND derive targets from the
-     tree's actual leaves recomputation is not possible, so verifyMulti takes
-     the same tree shape implicitly via [size] and the proof addresses. We
-     instead recompute by walking the canonical layout, consuming either a
-     proof entry (subtree with no targets) or descending. *)
-  fun verifyMulti hashFn tr indices proof expectedRoot =
+  (* Verify a multiproof without the tree: walk the canonical layout, taking a
+     target's hash from [leaves] and the root of a subtree without targets from
+     [proof]. Every address looked up is distinct, so counting the lookups is
+     enough to notice repeated or unused proof entries. *)
+  fun verifyMultiLeaves hashFn {treeSize, leaves, proof, root} =
     let
-      val n = size tr
-      val targetLeaves = leaves tr  (* verifier-side known leaf hashes *)
-      val sorted = ListMergeSortLike indices
-
-      (* Find a proof entry for a given (subtreeSize, lo). *)
       fun lookup (sz, lo) =
         List.find (fn (s, l, _) => s = sz andalso l = lo) proof
 
+      (* SOME (subtree hash, proof entries used) *)
       fun rebuild subSize lo targets =
         case targets of
-          [] =>
-            (case lookup (subSize, lo) of
-               SOME (_, _, h) => SOME h
-             | NONE => NONE)
-        | _ =>
+          [] => Option.map (fn (_, _, h) => (h, 1)) (lookup (subSize, lo))
+        | (_, leafHash) :: rest =>
             if subSize = 1
-            then SOME (List.nth (targetLeaves, lo))  (* targeted leaf *)
+            then (if List.null rest then SOME (leafHash, 0) else NONE)
             else
               let
                 val k = splitPoint subSize
-                val (lt, rt) = List.partition (fn i => i < lo + k) targets
+                val (lt, rt) = List.partition (fn (i, _) => i < lo + k) targets
               in
                 case (rebuild k lo lt, rebuild (subSize - k) (lo + k) rt) of
-                  (SOME lh, SOME rh) => SOME (hashNode hashFn (lh, rh))
+                  (SOME (lh, a), SOME (rh, b)) =>
+                    SOME (hashNode hashFn (lh, rh), a + b)
                 | _ => NONE
               end
     in
-      case rebuild n 0 sorted of
-        SOME h => h = expectedRoot
-      | NONE => false
+      treeSize > 0
+      andalso List.all (fn (i, _) => i >= 0 andalso i < treeSize) leaves
+      andalso (case rebuild treeSize 0 leaves of
+                 SOME (h, used) => used = List.length proof andalso h = root
+               | NONE => false)
+    end
+
+  (* The same check with the target leaf hashes read from a trusted tree. *)
+  fun verifyMulti hashFn tr indices proof expectedRoot =
+    let
+      val known = Vector.fromList (leaves tr)
+      val n = Vector.length known
+      val sorted = ListMergeSortLike indices
+    in
+      List.all (fn i => i >= 0 andalso i < n) sorted
+      andalso verifyMultiLeaves hashFn
+                { treeSize = n
+                , leaves = List.map (fn i => (i, Vector.sub (known, i))) sorted
+                , proof = proof, root = expectedRoot }
     end
 
   (* --------------------------------------------------------------------- *)

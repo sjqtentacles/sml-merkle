@@ -50,9 +50,14 @@ val ok = MerkleTree.verify sha256 leafHash proof 2 (MerkleTree.size tree) root
 val tree5 = MerkleTree.append sha256 "tx5" tree
 val tree' = MerkleTree.updateLeaf sha256 1 "tx2b" tree
 
-(* Multiproof: one proof covering several leaves at once. *)
+(* Multiproof: one proof covering several leaves at once. The verifier needs
+   only the leaves it was told about, not the tree. *)
 val mp = MerkleTree.multiProof tree [0, 2]
-val okm = MerkleTree.verifyMulti sha256 tree [0, 2] mp root
+val okm = MerkleTree.verifyMultiLeaves sha256
+            { treeSize = 4
+            , leaves = [(0, MerkleTree.hashLeaf sha256 "tx1"),
+                        (2, MerkleTree.hashLeaf sha256 "tx3")]
+            , proof = mp, root = root }
 
 (* Consistency proof: prove tree5 is an append-only extension of tree. *)
 val cp = MerkleTree.consistencyProof tree5 (MerkleTree.size tree)
@@ -65,15 +70,20 @@ val okc = MerkleTree.verifyConsistency sha256
 
 - **Domain separation** (`hashLeaf`/`hashNode`) prevents second-preimage
   attacks where a leaf could be mistaken for an internal node.
-- **Audit proofs** (`proof`/`verify`) return the sibling hashes top-down; the
-  verifier recomputes the root using the same split rule, so they work for
-  unbalanced (non-power-of-two) trees. `verify` is hardened to reject negative
+- **Audit proofs** (`proof`/`verify`) return the sibling hashes top-down (the
+  leaf's own sibling last; RFC-6962 §2.1.1 has the opposite order, so apply
+  `List.rev` to exchange paths with an RFC-6962 implementation); the verifier
+  recomputes the root using the same split rule, so they work for unbalanced
+  (non-power-of-two) trees. `verify` is hardened to reject negative
   or out-of-range indices and proofs whose length does not match the expected
   audit-path length.
-- **Multiproofs** (`multiProof`/`verifyMulti`) return the deduplicated set of
-  subtree roots needed to cover a *set* of leaves, each addressed by
+- **Multiproofs** (`multiProof`/`verifyMultiLeaves`) return the deduplicated
+  set of subtree roots needed to cover a *set* of leaves, each addressed by
   `(subtreeSize, leftEdgeIndex)`; the verifier rebuilds the root from its known
-  target leaves plus those siblings.
+  target leaves plus those siblings, and rejects repeated or unused entries.
+  `verifyMulti` is the same check for a caller that holds a trusted tree: it
+  reads the target leaves from that tree, so it says nothing about leaves
+  somebody else claims.
 - **Consistency proofs** (`consistencyProof`/`verifyConsistency`) implement
   RFC-6962 §2.1.2: given an old size `m` and a new tree of `n` leaves, the proof
   lets a verifier reconstruct *both* the old root and the new root, confirming
@@ -94,7 +104,7 @@ val okc = MerkleTree.verifyConsistency sha256
 | `verify : ... -> int -> int -> string -> bool` | Verify audit path (size-aware, hardened). |
 | `append : ... -> string -> tree -> tree` | Append a leaf. |
 | `updateLeaf : ... -> int -> string -> tree -> tree` | Replace a leaf. |
-| `multiProof / verifyMulti` | Proof covering a set of leaves. |
+| `multiProof / verifyMultiLeaves / verifyMulti` | Proof covering a set of leaves. |
 | `consistencyProof / verifyConsistency` | Append-only extension proof. |
 
 ## Example
@@ -125,7 +135,7 @@ make all-tests  # both
 make example    # build + run the demo
 ```
 
-44 deterministic checks cover domain separation, non-power-of-two construction,
+74 deterministic checks cover domain separation, non-power-of-two construction,
 accessors, audit proofs/verify hardening, append/updateLeaf, multiproofs, and
 consistency proofs across many `(m, n)` size pairs.
 
